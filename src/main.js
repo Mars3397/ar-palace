@@ -39,15 +39,6 @@ const planeGeometry = new THREE.PlaneGeometry(0.5, 0.5);
 // 儲存所有生成的物件，以便在動畫迴圈中更新它們的面對方向
 const memoryAnchors = [];
 
-// 5. 設定手把控制器 (同時綁定左手 0 與右手 1)
-const controller0 = renderer.xr.getController(0);
-controller0.addEventListener('select', onSelect);
-scene.add(controller0);
-
-const controller1 = renderer.xr.getController(1);
-controller1.addEventListener('select', onSelect);
-scene.add(controller1);
-
 // --- 新增：動態文字標籤生成器 ---
 function createTextLabel(text) {
     // 建立一塊隱形的畫布 (解析度設高一點文字才不會糊)
@@ -79,30 +70,113 @@ function createTextLabel(text) {
     
     return labelMesh;
 }
+// --- 建立「狀態提示標籤」 ---
+const statusLabel = createTextLabel("Ready");
+statusLabel.visible = false;
+scene.add(statusLabel);
 
-function onSelect() {
-    if (reticle.visible) {
-        // 1. 建立一個群組 (Group) 來容納圖片與標籤
-        const memoryNode = new THREE.Group();
-        memoryNode.position.setFromMatrixPosition(reticle.matrix);
-        memoryNode.position.y += 0.3; // 稍微抬高，給標籤留空間
+// --- 建立統一的生成函式 ---
+function createMemoryAnchor(text, targetMatrix) {
+    const memoryNode = new THREE.Group();
+    memoryNode.position.setFromMatrixPosition(targetMatrix);
+    memoryNode.position.y += 0.3; 
+    
+    const imageMesh = new THREE.Mesh(planeGeometry, planeMaterial);
+    memoryNode.add(imageMesh);
+    
+    const labelMesh = createTextLabel(text); 
+    labelMesh.position.y = -0.35; 
+    memoryNode.add(labelMesh);
+    
+    scene.add(memoryNode);
+    memoryAnchors.push(memoryNode);
+}
+
+// --- 語音錄製變數設定 ---
+let mediaRecorder;
+let audioChunks = [];
+let isRecording = false;
+let savedReticleMatrix = new THREE.Matrix4();
+
+// 提前請求麥克風權限並初始化 MediaRecorder
+navigator.mediaDevices.getUserMedia({ audio: true })
+    .then(stream => {
+        // Quest 通常支援 audio/webm 格式
+        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
         
-        // 2. 加入 2.5D 圖片
-        const imageMesh = new THREE.Mesh(planeGeometry, planeMaterial);
-        memoryNode.add(imageMesh);
+        mediaRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0) audioChunks.push(event.data);
+        };
+
+        mediaRecorder.onstop = async () => {
+            // 錄音結束，開始處理音檔
+            statusLabel.material = createTextLabel("⏳ Processing AI...").material;
+            
+            const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+            audioChunks = []; // 清空陣列給下次使用
+
+            // 將 Blob 包裝成 FormData 準備傳給後端
+            const formData = new FormData();
+            formData.append('audio', audioBlob, 'recording.webm');
+
+            try {
+                // 打 API 給我們剛剛設定的 proxy
+                const response = await fetch('/api/transcribe', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const data = await response.json();
+                
+                if (data.text) {
+                    // 成功拿到文字，生成記憶錨點！
+                    createMemoryAnchor(data.text, savedReticleMatrix);
+                    statusLabel.visible = false; 
+                } else {
+                    statusLabel.material = createTextLabel("❌ Cannot hear").material;
+                }
+            } catch (error) {
+                console.error(error);
+                statusLabel.material = createTextLabel("❌ Server Error").material;
+            }
+        };
+    })
+    .catch(err => {
+        console.error("無法存取麥克風", err);
+    });
+
+// --- 手把事件綁定 (Hold-to-Talk) ---
+const controller0 = renderer.xr.getController(0);
+controller0.addEventListener('selectstart', onSelectStart);
+controller0.addEventListener('selectend', onSelectEnd);
+scene.add(controller0);
+
+const controller1 = renderer.xr.getController(1);
+controller1.addEventListener('selectstart', onSelectStart);
+controller1.addEventListener('selectend', onSelectEnd);
+scene.add(controller1);
+
+function onSelectStart() {
+    if (reticle.visible && mediaRecorder && mediaRecorder.state === 'inactive') {
+        isRecording = true;
+        savedReticleMatrix.copy(reticle.matrix);
         
-        // 3. 取得當前的單字，並生成標籤
-        const currentWord = conceptList[currentConceptIndex % conceptList.length];
-        const labelMesh = createTextLabel(currentWord); 
-        labelMesh.position.y = -0.35; // 將標籤放在圖片的正下方
-        memoryNode.add(labelMesh);
+        // 顯示錄音中標籤
+        statusLabel.position.setFromMatrixPosition(savedReticleMatrix);
+        statusLabel.position.y += 0.3;
+        statusLabel.material = createTextLabel("🎙️ Listening...").material;
+        statusLabel.lookAt(camera.position);
+        statusLabel.visible = true;
         
-        // 4. 將整個群組加入場景與追蹤陣列
-        scene.add(memoryNode);
-        memoryAnchors.push(memoryNode);
-        
-        // 切換到下一個單字
-        currentConceptIndex = (currentConceptIndex + 1) % conceptList.length;
+        mediaRecorder.start();
+    }
+}
+
+function onSelectEnd() {
+    if (isRecording && mediaRecorder && mediaRecorder.state === 'recording') {
+        isRecording = false;
+        // 停止錄音，這會自動觸發上面的 mediaRecorder.onstop 事件去打 API
+        mediaRecorder.stop(); 
     }
 }
 
