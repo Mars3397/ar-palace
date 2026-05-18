@@ -1,10 +1,6 @@
 import * as THREE from 'three';
 import { ARButton } from 'three/examples/jsm/webxr/ARButton.js';
 
-// 模擬的記憶字卡庫
-const conceptList = ["Cute Tiger", "Mitochondria", "Quantum Physics", "React.js"];
-let currentConceptIndex = 0;
-
 // 1. 初始化基礎場景
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
