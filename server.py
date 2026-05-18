@@ -3,6 +3,7 @@ import whisper
 import re
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+import time
 
 app = Flask(__name__)
 # 允許跨網域請求
@@ -35,6 +36,9 @@ def transcribe_audio():
         clean_text = raw_text.rstrip('.,!?。，！？')
         
         print(f"✨ 辨識成功：{clean_text}")
+
+        # sleep 5 second to simulate the process of generating the image
+        time.sleep(5)
         
         return jsonify({'text': clean_text})
         
