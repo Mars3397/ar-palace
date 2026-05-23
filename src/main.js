@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import { ARButton } from 'three/examples/jsm/webxr/ARButton.js';
 
-// 1. 初始化基礎場景
+// ==========================================
+// 1. 初始化基礎場景與渲染器
+// ==========================================
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
 const light = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 1);
 light.position.set(0.5, 1, 0.25);
 scene.add(light);
 
-// 2. 初始化渲染器
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -16,7 +17,9 @@ renderer.xr.enabled = true;
 document.body.appendChild(renderer.domElement);
 document.body.appendChild(ARButton.createButton(renderer, { requiredFeatures: ['hit-test'] }));
 
-// 3. 建立準星 (尺寸縮小一半：0.15->0.075, 0.2->0.1)
+// ==========================================
+// 2. 建立準星 (Reticle)
+// ==========================================
 const reticle = new THREE.Mesh(
     new THREE.RingGeometry(0.075, 0.1, 32).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0x00ff00 })
@@ -25,62 +28,165 @@ reticle.matrixAutoUpdate = false;
 reticle.visible = false;
 scene.add(reticle);
 
-// 4. 準備 2.5D 材質 (改用 PlaneGeometry 解決歪頭旋轉問題，尺寸直接在 Geometry 設定 0.5)
+// ==========================================
+// 3. 準備 2.5D 材質 (預先載入圖片)
+// ==========================================
 const textureLoader = new THREE.TextureLoader();
-const spriteTexture = textureLoader.load('test.png');
-// 使用 DoubleSide 確保走到背後也看得到
-const planeMaterial = new THREE.MeshBasicMaterial({ map: spriteTexture, transparent: true, side: THREE.DoubleSide });
 const planeGeometry = new THREE.PlaneGeometry(0.5, 0.5);
 
-// 儲存所有生成的物件，以便在動畫迴圈中更新它們的面對方向
-const memoryAnchors = [];
+const layerMaterials = {
+    physical: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/physical.png'), transparent: true, side: THREE.DoubleSide }),
+    dataLink: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/data_link.png'), transparent: true, side: THREE.DoubleSide }),
+    network: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/network.png'), transparent: true, side: THREE.DoubleSide }),
+    transport: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/transport.png'), transparent: true, side: THREE.DoubleSide }),
+    session: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/session.png'), transparent: true, side: THREE.DoubleSide }),
+    presentation: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/presentation.png'), transparent: true, side: THREE.DoubleSide }),
+    application: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/application.png'), transparent: true, side: THREE.DoubleSide }),
+    error: new THREE.MeshBasicMaterial({ map: textureLoader.load('generated_images/error.png'), transparent: true, side: THREE.DoubleSide })
+};
 
-// --- 新增：動態文字標籤生成器 ---
+const memoryAnchors = []; // 儲存所有生成的物件陣列
+
+// ==========================================
+// 4. UI 系統：動態文字標籤與狀態提示
+// ==========================================
 function createTextLabel(text) {
-    // 建立一塊隱形的畫布 (解析度設高一點文字才不會糊)
     const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 128;
     const ctx = canvas.getContext('2d');
     
-    // 畫一個半透明的黑色背景 (確保在明亮的客廳也能看清白字)
+    const fontSize = 60;
+    ctx.font = `bold ${fontSize}px Arial`;
+    
+    // 動態計算寬度
+    const textMetrics = ctx.measureText(text);
+    const textWidth = textMetrics.width;
+    const padding = 80; 
+    
+    const minWidth = 512;       
+    const canvasHeight = 128;    
+    const canvasWidth = Math.max(minWidth, textWidth + padding); 
+    
+    canvas.width = canvasWidth;
+    canvas.height = canvasHeight;
+    ctx.font = `bold ${fontSize}px Arial`; 
+    
     ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-    ctx.roundRect(0, 0, canvas.width, canvas.height, 20); // 圓角矩形
+    ctx.roundRect(0, 0, canvas.width, canvas.height, 20); 
     ctx.fill();
     
-    // 設定文字樣式並畫在正中央
     ctx.fillStyle = 'white';
-    ctx.font = 'bold 60px Arial';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, canvas.width / 2, canvas.height / 2);
     
-    // 將 Canvas 轉換為 Three.js 的材質
     const texture = new THREE.CanvasTexture(canvas);
-    // 關閉 depthWrite 避免半透明材質互相遮擋的破圖問題
     const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide, depthWrite: false });
     
-    // 依照 Canvas 比例 (4:1) 建立平面
-    const geometry = new THREE.PlaneGeometry(0.4, 0.1); 
-    const labelMesh = new THREE.Mesh(geometry, material);
+    // 依據畫布比例動態計算 3D 空間中的寬度
+    const baseHeight = 0.1; 
+    const aspectRatio = canvasWidth / canvasHeight; 
+    const dynamicWidth = baseHeight * aspectRatio; 
     
-    return labelMesh;
+    const geometry = new THREE.PlaneGeometry(dynamicWidth, baseHeight); 
+    return new THREE.Mesh(geometry, material);
 }
-// --- 建立「狀態提示標籤」 ---
+
 const statusLabel = createTextLabel("Ready");
 statusLabel.visible = false;
 scene.add(statusLabel);
 
-// --- 建立統一的生成函式 ---
-function createMemoryAnchor(text, targetMatrix) {
+// ==========================================
+// 5. 刪除系統：長按進度條 UI 與 Raycaster
+// ==========================================
+const raycaster = new THREE.Raycaster();
+const clock = new THREE.Clock(); 
+const DELETE_TIME = 2.0; 
+let deletingTarget = null; 
+let deleteProgress = 0;    
+
+function createDeleteUI() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const texture = new THREE.CanvasTexture(canvas);
+    const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthTest: false });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 0.15), material);
+    mesh.visible = false;
+    mesh.renderOrder = 999; 
+    return mesh;
+}
+
+const deleteUIMesh = createDeleteUI();
+scene.add(deleteUIMesh);
+
+function updateDeleteUICanvas(progress) {
+    const canvas = deleteUIMesh.material.map.image;
+    const ctx = canvas.getContext('2d');
+    const size = canvas.width;
+    const center = size / 2;
+    
+    ctx.clearRect(0, 0, size, size);
+
+    // 黑色底色
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.beginPath();
+    ctx.arc(center, center, center - 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 紅色叉叉
+    ctx.strokeStyle = '#ff4444';
+    ctx.lineWidth = 15;
+    ctx.lineCap = 'round';
+    const offset = 40;
+    ctx.beginPath();
+    ctx.moveTo(center - offset, center - offset);
+    ctx.lineTo(center + offset, center + offset);
+    ctx.moveTo(center + offset, center - offset);
+    ctx.lineTo(center - offset, center + offset);
+    ctx.stroke();
+
+    // 白色進度條
+    if (progress > 0) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 15;
+        ctx.beginPath();
+        const startAngle = -Math.PI / 2; 
+        const endAngle = startAngle + (progress * Math.PI * 2);
+        ctx.arc(center, center, center - 20, startAngle, endAngle);
+        ctx.stroke();
+    }
+
+    deleteUIMesh.material.map.needsUpdate = true;
+}
+
+// ==========================================
+// 6. 核心業務邏輯：語音辨識與物件生成
+// ==========================================
+function analyzeSpeech(text) {
+    const lowerText = text.toLowerCase();
+    
+    if (lowerText.includes('physical')) return { material: layerMaterials.physical, label: 'Physical' };
+    if (lowerText.includes('data') || lowerText.includes('link')) return { material: layerMaterials.dataLink, label: 'Data Link' };
+    if (lowerText.includes('network')) return { material: layerMaterials.network, label: 'Network' };
+    if (lowerText.includes('transport')) return { material: layerMaterials.transport, label: 'Transport' };
+    if (lowerText.includes('session')) return { material: layerMaterials.session, label: 'Session' };
+    if (lowerText.includes('presentation')) return { material: layerMaterials.presentation, label: 'Presentation' };
+    if (lowerText.includes('application') || lowerText.includes('app')) return { material: layerMaterials.application, label: 'Application' };
+    
+    return { material: layerMaterials.error, label: text }; 
+}
+
+function createMemoryAnchor(rawText, targetMatrix) {
+    const { material, label } = analyzeSpeech(rawText);
+
     const memoryNode = new THREE.Group();
     memoryNode.position.setFromMatrixPosition(targetMatrix);
     memoryNode.position.y += 0.3; 
     
-    const imageMesh = new THREE.Mesh(planeGeometry, planeMaterial);
+    const imageMesh = new THREE.Mesh(planeGeometry, material);
     memoryNode.add(imageMesh);
     
-    const labelMesh = createTextLabel(text); 
+    const labelMesh = createTextLabel(label); 
     labelMesh.position.y = -0.35; 
     memoryNode.add(labelMesh);
     
@@ -88,16 +194,16 @@ function createMemoryAnchor(text, targetMatrix) {
     memoryAnchors.push(memoryNode);
 }
 
-// --- 語音錄製變數設定 ---
+// ==========================================
+// 7. 錄音與麥克風設定
+// ==========================================
 let mediaRecorder;
 let audioChunks = [];
 let isRecording = false;
 let savedReticleMatrix = new THREE.Matrix4();
 
-// 提前請求麥克風權限並初始化 MediaRecorder
 navigator.mediaDevices.getUserMedia({ audio: true })
     .then(stream => {
-        // Quest 通常支援 audio/webm 格式
         mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
         
         mediaRecorder.ondataavailable = (event) => {
@@ -105,18 +211,15 @@ navigator.mediaDevices.getUserMedia({ audio: true })
         };
 
         mediaRecorder.onstop = async () => {
-            // 錄音結束，開始處理音檔
             statusLabel.material = createTextLabel("⏳ Processing AI...").material;
             
             const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-            audioChunks = []; // 清空陣列給下次使用
+            audioChunks = []; 
 
-            // 將 Blob 包裝成 FormData 準備傳給後端
             const formData = new FormData();
             formData.append('audio', audioBlob, 'recording.webm');
 
             try {
-                // 打 API 給我們剛剛設定的 proxy
                 const response = await fetch('/api/transcribe', {
                     method: 'POST',
                     body: formData
@@ -125,7 +228,6 @@ navigator.mediaDevices.getUserMedia({ audio: true })
                 const data = await response.json();
                 
                 if (data.text) {
-                    // 成功拿到文字，生成記憶錨點！
                     createMemoryAnchor(data.text, savedReticleMatrix);
                     statusLabel.visible = false; 
                 } else {
@@ -137,27 +239,35 @@ navigator.mediaDevices.getUserMedia({ audio: true })
             }
         };
     })
-    .catch(err => {
-        console.error("無法存取麥克風", err);
-    });
+    .catch(err => console.error("無法存取麥克風", err));
 
-// --- 手把事件綁定 (Hold-to-Talk) ---
-const controller0 = renderer.xr.getController(0);
-controller0.addEventListener('selectstart', onSelectStart);
-controller0.addEventListener('selectend', onSelectEnd);
-scene.add(controller0);
+// ==========================================
+// 8. 控制器事件綁定 (語音錄製與長按刪除) - 僅保留單手
+// ==========================================
+const rightController = renderer.xr.getController(0);
 
-const controller1 = renderer.xr.getController(1);
-controller1.addEventListener('selectstart', onSelectStart);
-controller1.addEventListener('selectend', onSelectEnd);
-scene.add(controller1);
+// --- 新增：建立紅色的雷射輔助線 ---
+const laserGeometry = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0),       // 起點：手把中心
+    new THREE.Vector3(0, 0, -5)       // 終點：往前射出 5 公尺
+]);
+const laserMaterial = new THREE.LineBasicMaterial({ color: 0xff0000 });
+const laserLine = new THREE.Line(laserGeometry, laserMaterial);
+laserLine.visible = false;            // 平常隱藏
+rightController.add(laserLine);       // 把雷射綁定在右手上
 
+rightController.addEventListener('selectstart', onSelectStart);
+rightController.addEventListener('selectend', onSelectEnd);
+rightController.addEventListener('squeezestart', onSqueezeStart);
+rightController.addEventListener('squeezeend', onSqueezeEnd);
+scene.add(rightController);
+
+// -- 語音錄製 (食指) --
 function onSelectStart() {
     if (reticle.visible && mediaRecorder && mediaRecorder.state === 'inactive') {
         isRecording = true;
         savedReticleMatrix.copy(reticle.matrix);
         
-        // 顯示錄音中標籤
         statusLabel.position.setFromMatrixPosition(savedReticleMatrix);
         statusLabel.position.y += 0.3;
         statusLabel.material = createTextLabel("🎙️ Listening...").material;
@@ -171,16 +281,55 @@ function onSelectStart() {
 function onSelectEnd() {
     if (isRecording && mediaRecorder && mediaRecorder.state === 'recording') {
         isRecording = false;
-        // 停止錄音，這會自動觸發上面的 mediaRecorder.onstop 事件去打 API
         mediaRecorder.stop(); 
     }
 }
 
-// 6. Hit-Test 變數與動畫迴圈設定
+// -- 長按刪除 (中指) --
+function onSqueezeStart(event) {
+    laserLine.visible = true; // 顯示紅色雷射線
+
+    const controller = event.target;
+    
+    const tempMatrix = new THREE.Matrix4();
+    tempMatrix.identity().extractRotation(controller.matrixWorld);
+    raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+    raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+
+    const intersects = raycaster.intersectObjects(memoryAnchors, true);
+
+    if (intersects.length > 0) {
+        let object = intersects[0].object;
+        while (object.parent && !memoryAnchors.includes(object)) {
+            object = object.parent;
+        }
+
+        if (memoryAnchors.includes(object)) {
+            deletingTarget = object;
+            deleteProgress = 0;
+            deleteUIMesh.visible = true;
+            updateDeleteUICanvas(0);
+        }
+    }
+}
+
+function onSqueezeEnd() {
+    laserLine.visible = false; // 隱藏紅色雷射線
+
+    deletingTarget = null;
+    deleteProgress = 0;
+    deleteUIMesh.visible = false;
+}
+
+// ==========================================
+// 9. 動畫迴圈與渲染 (Hit-Test & Billboarding & 刪除進度)
+// ==========================================
 let hitTestSource = null;
 let hitTestSourceRequested = false;
 
 renderer.setAnimationLoop((time, frame) => {
+    const delta = clock.getDelta(); 
+
     if (frame) {
         const referenceSpace = renderer.xr.getReferenceSpace();
         const session = renderer.xr.getSession();
@@ -211,8 +360,31 @@ renderer.setAnimationLoop((time, frame) => {
         }
     }
 
-    // 確保所有物件都面向相機 (lookAt 預設鎖定 Y 軸向上，因此不會隨頭部歪斜而產生不自然的旋轉)
-    // 現在是讓整個「群組 (圖片+文字)」一起面向相機
+    // 處理刪除進度動畫
+    if (deletingTarget) {
+        deleteProgress += delta / DELETE_TIME; 
+
+        deleteUIMesh.position.copy(deletingTarget.position);
+        deleteUIMesh.position.x += 0.25; 
+        deleteUIMesh.position.y += 0.25;
+        deleteUIMesh.lookAt(camera.position);
+
+        updateDeleteUICanvas(deleteProgress);
+
+        if (deleteProgress >= 1.0) {
+            scene.remove(deletingTarget);
+            
+            const index = memoryAnchors.indexOf(deletingTarget);
+            if (index > -1) {
+                memoryAnchors.splice(index, 1);
+            }
+
+            deletingTarget = null;
+            deleteUIMesh.visible = false;
+        }
+    }
+
+    // 面向相機 (Billboarding)
     memoryAnchors.forEach(anchorGroup => {
         anchorGroup.lookAt(camera.position);
     });
