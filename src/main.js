@@ -1,11 +1,25 @@
 import * as THREE from 'three';
 import { ARButton } from 'three/examples/jsm/webxr/ARButton.js';
+import { isFuzzyMatch, saveMemoryPalace, loadMemoryPalaceData } from './utils.js';
+import { playModeTransitionSound } from './audio.js';
+import { createScreenGlowMaterial, createSilhouetteMaterial } from './shaders.js';
+import { 
+    create3DIntroPanel, 
+    createTextLabel, 
+    updateTextLabel, 
+    createHUD, 
+    updateHUDCanvas, 
+    createDeleteUI, 
+    updateDeleteUICanvas 
+} from './ui.js';
 
 // ==========================================
 // 1. Initialize scene and renderer
 // ==========================================
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
+scene.add(camera); 
+
 const light = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 1);
 light.position.set(0.5, 1, 0.25);
 scene.add(light);
@@ -15,11 +29,23 @@ renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 document.body.appendChild(renderer.domElement);
-document.body.appendChild(ARButton.createButton(renderer, { requiredFeatures: ['hit-test'] }));
+document.body.appendChild(ARButton.createButton(renderer, { requiredFeatures: ['hit-test', 'anchors'] }));
 
 // ==========================================
-// 2. Create reticle
+// 2. Global state and tracking
 // ==========================================
+const planeGeometry = new THREE.PlaneGeometry(0.5, 0.5); 
+let memoryAnchors = []; 
+let isRecallMode = false;
+let aButtonPressedLastFrame = false;
+let recallingTarget = null; 
+let isIntroVisible = false; 
+let needsIntroPositioning = false; 
+
+let pendingAnchor = null;
+let requestAnchorCreation = false;
+const trackedAnchors = new Map(); 
+
 const reticle = new THREE.Mesh(
     new THREE.RingGeometry(0.075, 0.1, 32).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0x00ff00 })
@@ -29,150 +55,99 @@ reticle.visible = false;
 scene.add(reticle);
 
 // ==========================================
-// 3. Global variables and geometry
+// 3. UI Setup
 // ==========================================
-// Shared 0.5x0.5 plane for dynamically generated images
-const planeGeometry = new THREE.PlaneGeometry(0.5, 0.5); 
-let memoryAnchors = []; // All spawned anchor groups
+const hudGroup = new THREE.Group();
+scene.add(hudGroup);
 
-// ==========================================
-// 4. UI: dynamic text labels and status
-// ==========================================
-function createTextLabel(text) {
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    
-    const fontSize = 60;
-    ctx.font = `bold ${fontSize}px Arial`;
-    
-    const textMetrics = ctx.measureText(text);
-    const textWidth = textMetrics.width;
-    const padding = 80; 
-    
-    const minWidth = 512;       
-    const canvasHeight = 128;    
-    const canvasWidth = Math.max(minWidth, textWidth + padding); 
-    
-    canvas.width = canvasWidth;
-    canvas.height = canvasHeight;
-    ctx.font = `bold ${fontSize}px Arial`; 
-    
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-    ctx.roundRect(0, 0, canvas.width, canvas.height, 20); 
-    ctx.fill();
-    
-    ctx.fillStyle = 'white';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, canvas.width / 2, canvas.height / 2);
-    
-    const texture = new THREE.CanvasTexture(canvas);
-    const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide, depthWrite: false });
-    
-    const baseHeight = 0.1; 
-    const aspectRatio = canvasWidth / canvasHeight; 
-    const dynamicWidth = baseHeight * aspectRatio; 
-    
-    const geometry = new THREE.PlaneGeometry(dynamicWidth, baseHeight); 
-    return new THREE.Mesh(geometry, material);
-}
+const introPanelMesh = create3DIntroPanel();
+scene.add(introPanelMesh);
+
+renderer.xr.addEventListener('sessionstart', () => {
+    isIntroVisible = true;
+    introPanelMesh.visible = true;
+    needsIntroPositioning = true; 
+});
 
 const statusLabel = createTextLabel("Ready");
 statusLabel.visible = false;
 scene.add(statusLabel);
 
-// ==========================================
-// 5. Delete system: UI and laser ray
-// ==========================================
-const raycaster = new THREE.Raycaster();
-const clock = new THREE.Clock(); 
-const DELETE_TIME = 1.5; // Seconds required to trigger delete
-let isSqueezing = false;
-let activeController = null;
-let deletingTarget = null; 
-let deleteProgress = 0;    
+let hudFadeTimer = 0;
+const HUD_FADE_DURATION = 2.0;
 
-function createDeleteUI() {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const texture = new THREE.CanvasTexture(canvas);
-    const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthTest: false });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 0.15), material);
-    mesh.visible = false;
-    mesh.renderOrder = 999; 
-    return mesh;
-}
+const hudIndicator = createHUD();
+hudIndicator.position.set(0, -0.2, -0.5);
+hudGroup.add(hudIndicator); 
+
+const screenGlowMaterial = createScreenGlowMaterial();
+const screenGlowMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.8), screenGlowMaterial);
+screenGlowMesh.position.set(0, 0, -0.5);
+screenGlowMesh.renderOrder = 9999;
+hudGroup.add(screenGlowMesh); 
+
+let glowTimer = 0;
+const GLOW_DURATION = 1.5; 
 
 const deleteUIMesh = createDeleteUI();
 scene.add(deleteUIMesh);
 
-function updateDeleteUICanvas(progress) {
-    const canvas = deleteUIMesh.material.map.image;
-    const ctx = canvas.getContext('2d');
-    const size = canvas.width;
-    const center = size / 2;
-    
-    ctx.clearRect(0, 0, size, size);
-
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-    ctx.beginPath();
-    ctx.arc(center, center, center - 10, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = '#ff4444';
-    ctx.lineWidth = 15;
-    ctx.lineCap = 'round';
-    const offset = 40;
-    ctx.beginPath();
-    ctx.moveTo(center - offset, center - offset);
-    ctx.lineTo(center + offset, center + offset);
-    ctx.moveTo(center + offset, center - offset);
-    ctx.lineTo(center - offset, center + offset);
-    ctx.stroke();
-
-    if (progress > 0) {
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 15;
-        ctx.beginPath();
-        const startAngle = -Math.PI / 2; 
-        const endAngle = startAngle + (progress * Math.PI * 2);
-        ctx.arc(center, center, center - 20, startAngle, endAngle);
-        ctx.stroke();
-    }
-
-    deleteUIMesh.material.map.needsUpdate = true;
-}
-
 // ==========================================
-// 6. Create memory anchors with dynamic images
+// 4. Memory Anchor Management
 // ==========================================
-function createMemoryAnchor(text, imageBase64, targetMatrix) {
-    const memoryNode = new THREE.Group();
-    memoryNode.position.setFromMatrixPosition(targetMatrix);
-    memoryNode.position.y += 0.3; 
+function createMemoryAnchor(text, imageBase64, webxrAnchorOrMatrix) {
+    const memoryNode = new THREE.Group(); 
+    const visualGroup = new THREE.Group(); 
+    visualGroup.position.y += 0.3; 
+    memoryNode.add(visualGroup);
     
-    // Load texture from Base64 string
+    memoryNode.userData.originalText = text.toLowerCase().trim();
+    memoryNode.userData.imageBase64 = imageBase64; 
+    memoryNode.userData.isRevealed = true; 
+    
     const textureLoader = new THREE.TextureLoader();
-    // data: URL prefix so the browser treats it as an image
     const texture = textureLoader.load("data:image/png;base64," + imageBase64);
-    const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide });
     
+    const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide });
     const imageMesh = new THREE.Mesh(planeGeometry, material);
     imageMesh.userData.parentAnchor = memoryNode; 
-    memoryNode.add(imageMesh);
+    visualGroup.add(imageMesh);
     
     const labelMesh = createTextLabel(text); 
     labelMesh.position.y = -0.35; 
     labelMesh.userData.parentAnchor = memoryNode; 
-    memoryNode.add(labelMesh);
+    visualGroup.add(labelMesh);
+
+    const silhouetteMaterial = createSilhouetteMaterial(texture);
+    const glowMesh = new THREE.Mesh(planeGeometry, silhouetteMaterial);
+    glowMesh.visible = false;
+    glowMesh.userData.isGlow = true;
+    glowMesh.userData.material = silhouetteMaterial; 
+    glowMesh.userData.parentAnchor = memoryNode; 
+    visualGroup.add(glowMesh);
     
+    if (typeof XRAnchor !== 'undefined' && webxrAnchorOrMatrix instanceof XRAnchor) {
+        trackedAnchors.set(webxrAnchorOrMatrix, memoryNode);
+        memoryNode.matrixAutoUpdate = false; 
+    } else if (webxrAnchorOrMatrix && webxrAnchorOrMatrix.isMatrix4) {
+        webxrAnchorOrMatrix.decompose(memoryNode.position, memoryNode.quaternion, memoryNode.scale);
+        memoryNode.matrixAutoUpdate = true; 
+    }
+
     scene.add(memoryNode);
     memoryAnchors.push(memoryNode);
+    saveMemoryPalace(memoryAnchors);
 }
 
+// Load previously saved data
+const savedData = loadMemoryPalaceData();
+savedData.forEach(item => {
+    const mat = new THREE.Matrix4().fromArray(item.matrix);
+    createMemoryAnchor(item.text, item.image, mat);
+});
+
 // ==========================================
-// 7. Recording, API requests, and microphone
+// 5. API & Recording Logic
 // ==========================================
 let mediaRecorder;
 let audioChunks = [];
@@ -188,49 +163,95 @@ navigator.mediaDevices.getUserMedia({ audio: true })
         };
 
         mediaRecorder.onstop = async () => {
-            // UI: processing audio and image
-            statusLabel.material = createTextLabel("⏳ Processing ...").material;
+            if (isRecallMode && recallingTarget) {
+                updateTextLabel(statusLabel, "⏳ Checking...");
+                statusLabel.position.setFromMatrixPosition(recallingTarget.matrix);
+                statusLabel.position.y += 0.7; 
+                statusLabel.lookAt(camera.position);
+                statusLabel.visible = true;
+            } else {
+                updateTextLabel(statusLabel, "⏳ Processing...");
+            }
             
             const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
             audioChunks = []; 
 
             const formData = new FormData();
             formData.append('audio', audioBlob, 'recording.webm');
+            formData.append('mode', isRecallMode ? 'recall' : 'create');
 
             try {
-                const response = await fetch('/api/transcribe', {
-                    method: 'POST',
-                    body: formData
-                });
-                
+                const response = await fetch('/api/transcribe', { method: 'POST', body: formData });
                 const data = await response.json();
                 
-                // Expect both text and image from API
-                if (data.text && data.image) {
-                    createMemoryAnchor(data.text, data.image, savedReticleMatrix);
-                    statusLabel.visible = false; 
-                } else if (data.error) {
-                    statusLabel.material = createTextLabel("❌ " + data.error).material;
+                if (isRecallMode) {
+                    if (data.text && recallingTarget) {
+                        const spokenText = data.text.toLowerCase().replace(/[.,!?。，！？]/g, '').trim();
+                        const targetText = recallingTarget.userData.originalText.replace(/[.,!?。，！？]/g, '').trim();
+
+                        statusLabel.position.setFromMatrixPosition(recallingTarget.matrix);
+                        statusLabel.position.y += 0.7;
+                        statusLabel.lookAt(camera.position);
+
+                        if (isFuzzyMatch(spokenText, targetText)) {
+                            updateTextLabel(statusLabel, "✅ " + data.text);
+                            recallingTarget.userData.isRevealed = true;
+                            recallingTarget.children[0].children.forEach(child => {
+                                if (child.userData.isGlow) child.visible = false;
+                                else child.visible = true;
+                            });
+                        } else {
+                            updateTextLabel(statusLabel, `❌ heard: ${data.text}`);
+                            const glowMesh = recallingTarget.children[0].children.find(c => c.userData.isGlow);
+                            if (glowMesh) {
+                                glowMesh.userData.material.uniforms.isWrong.value = 1.0; 
+                                setTimeout(() => {
+                                    if(glowMesh.userData.material) {
+                                        glowMesh.userData.material.uniforms.isWrong.value = 0.0; 
+                                    }
+                                }, 1000);
+                            }
+                        }
+                    }
+                    recallingTarget = null;
+                    setTimeout(() => { statusLabel.visible = false; }, 2500);
+
                 } else {
-                    statusLabel.material = createTextLabel("❌ Cannot hear").material;
+                    if (data.text && data.image) {
+                        if (pendingAnchor) {
+                            createMemoryAnchor(data.text, data.image, pendingAnchor);
+                            pendingAnchor = null;
+                        } else {
+                            createMemoryAnchor(data.text, data.image, savedReticleMatrix);
+                        }
+                        statusLabel.visible = false; 
+                    } else {
+                        updateTextLabel(statusLabel, "❌ Cannot hear");
+                    }
                 }
             } catch (error) {
                 console.error(error);
-                statusLabel.material = createTextLabel("❌ Server Error").material;
+                updateTextLabel(statusLabel, "❌ Server Error");
             }
         };
     })
     .catch(err => console.error("Microphone access denied", err));
 
 // ==========================================
-// 8. Controller events (voice record and hold-to-delete)
+// 6. Controller events
 // ==========================================
+const raycaster = new THREE.Raycaster();
+const clock = new THREE.Clock(); 
+const DELETE_TIME = 1.5; 
+let isSqueezing = false;
+let activeController = null;
+let deletingTarget = null; 
+let deleteProgress = 0;  
+
 const rightController = renderer.xr.getController(0);
 
-// Red laser helper line
 const laserGeometry = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(0, 0, 0),       // Origin: controller center
-    new THREE.Vector3(0, 0, -5)       // End: 5 m forward
+    new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -5)
 ]);
 const laserMaterial = new THREE.LineBasicMaterial({ color: 0xff0000 });
 const laserLine = new THREE.Line(laserGeometry, laserMaterial);
@@ -243,19 +264,103 @@ rightController.addEventListener('squeezestart', onSqueezeStart);
 rightController.addEventListener('squeezeend', onSqueezeEnd);
 scene.add(rightController);
 
-// Voice recording (index trigger)
-function onSelectStart() {
-    if (reticle.visible && mediaRecorder && mediaRecorder.state === 'inactive') {
-        isRecording = true;
-        savedReticleMatrix.copy(reticle.matrix);
+function toggleRecallMode() {
+    isRecallMode = !isRecallMode;
+    
+    playModeTransitionSound(isRecallMode);
+    screenGlowMaterial.uniforms.isRecallModeGlow.value = isRecallMode ? 1.0 : 0.0;
+    
+    glowTimer = GLOW_DURATION;
+    statusLabel.visible = false;
+
+    if (isRecallMode) {
+        updateHUDCanvas(hudIndicator, '🔮 RECALL MODE', '#00ffff');
+        hudIndicator.material.opacity = 1.0;
+        hudIndicator.visible = true;
+        hudFadeTimer = HUD_FADE_DURATION; 
+
+        laserMaterial.color.setHex(0x00ff00); 
+        laserLine.visible = true;             
         
-        statusLabel.position.setFromMatrixPosition(savedReticleMatrix);
-        statusLabel.position.y += 0.3;
-        statusLabel.material = createTextLabel("🎙️ Listening...").material;
-        statusLabel.lookAt(camera.position);
-        statusLabel.visible = true;
+        memoryAnchors.forEach(anchor => {
+            anchor.userData.isRevealed = false;
+            anchor.children[0].children.forEach(child => {
+                if (child.userData.isGlow) {
+                    child.visible = true;
+                    child.userData.material.uniforms.isWrong.value = 0.0;
+                } else {
+                    child.visible = false;
+                }
+            });
+        });
+    } else {
+        updateHUDCanvas(hudIndicator, '✨ CREATE MODE', '#ffb000');
+        hudIndicator.material.opacity = 1.0;
+        hudIndicator.visible = true;
+        hudFadeTimer = HUD_FADE_DURATION; 
+
+        laserMaterial.color.setHex(0xff0000); 
+        laserLine.visible = false;            
         
-        mediaRecorder.start();
+        memoryAnchors.forEach(anchor => {
+            anchor.userData.isRevealed = true;
+            anchor.children[0].children.forEach(child => {
+                if (child.userData.isGlow) child.visible = false;
+                else child.visible = true;
+            });
+        });
+    }
+}
+
+function onSelectStart(event) {
+    if (isIntroVisible) {
+        isIntroVisible = false;
+        introPanelMesh.visible = false;
+        playModeTransitionSound(false);
+        return; 
+    }
+
+    if (isRecallMode) {
+        const controller = event.target;
+        const tempMatrix = new THREE.Matrix4();
+        tempMatrix.identity().extractRotation(controller.matrixWorld);
+        raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+        raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+
+        const intersects = raycaster.intersectObjects(memoryAnchors, true);
+        if (intersects.length > 0) {
+            let object = intersects[0].object;
+            if (object.userData && object.userData.parentAnchor) {
+                const anchor = object.userData.parentAnchor;
+                if (!anchor.userData.isRevealed) {
+                    recallingTarget = anchor;
+                    
+                    if (mediaRecorder && mediaRecorder.state === 'inactive') {
+                        isRecording = true;
+                        updateTextLabel(statusLabel, "🎙️ Recalling...");
+                        statusLabel.position.setFromMatrixPosition(recallingTarget.matrix);
+                        statusLabel.position.y += 0.7;
+                        statusLabel.lookAt(camera.position);
+                        statusLabel.visible = true;
+                        mediaRecorder.start();
+                    }
+                }
+            }
+        }
+    } else {
+        if (reticle.visible && mediaRecorder && mediaRecorder.state === 'inactive') {
+            isRecording = true;
+            savedReticleMatrix.copy(reticle.matrix);
+            
+            updateTextLabel(statusLabel, "🎙️ Listening...");
+            statusLabel.position.setFromMatrixPosition(savedReticleMatrix);
+            statusLabel.position.y += 0.3;
+            statusLabel.lookAt(camera.position);
+            statusLabel.visible = true;
+            
+            requestAnchorCreation = true;
+            mediaRecorder.start();
+        }
     }
 }
 
@@ -266,34 +371,99 @@ function onSelectEnd() {
     }
 }
 
-// Hold to delete (grip) — laser ray selection
 function onSqueezeStart(event) {
-    isSqueezing = true;
-    activeController = event.target;
-    laserLine.visible = true; 
+    if (!isRecallMode && !isIntroVisible) {
+        isSqueezing = true;
+        activeController = event.target;
+        laserLine.visible = true; 
+    }
 }
 
 function onSqueezeEnd() {
-    isSqueezing = false;
-    activeController = null;
-    deletingTarget = null;
-    deleteProgress = 0;
-    deleteUIMesh.visible = false;
-    laserLine.visible = false; 
+    if (!isRecallMode) {
+        isSqueezing = false;
+        activeController = null;
+        deletingTarget = null;
+        deleteProgress = 0;
+        deleteUIMesh.visible = false;
+        laserLine.visible = false; 
+    }
 }
 
 // ==========================================
-// 9. Animation loop (hit-test, billboarding, delete ray)
+// 7. Animation loop
 // ==========================================
 let hitTestSource = null;
 let hitTestSourceRequested = false;
 
 renderer.setAnimationLoop((time, frame) => {
     const delta = clock.getDelta(); 
+    const elapsedTime = clock.getElapsedTime(); 
+
+    hudGroup.position.copy(camera.position);
+    hudGroup.quaternion.copy(camera.quaternion);
+
+    if (needsIntroPositioning && frame) {
+        const direction = new THREE.Vector3(0, 0, -1.2);
+        direction.applyQuaternion(camera.quaternion);
+        introPanelMesh.position.copy(camera.position).add(direction);
+        
+        introPanelMesh.lookAt(camera.position);
+        introPanelMesh.rotation.x = 0;
+        introPanelMesh.rotation.z = 0;
+
+        needsIntroPositioning = false;
+    }
+
+    if (hudFadeTimer > 0) {
+        hudFadeTimer -= delta;
+        if (hudFadeTimer < HUD_FADE_DURATION / 2) {
+            hudIndicator.material.opacity = Math.max(0, (hudFadeTimer / (HUD_FADE_DURATION / 2)));
+        }
+        if (hudFadeTimer <= 0) {
+            hudIndicator.visible = false;
+        }
+    }
+
+    if (glowTimer > 0) {
+        glowTimer -= delta;
+        const progress = Math.max(0, glowTimer / GLOW_DURATION);
+        const curve = Math.sin(progress * Math.PI); 
+        screenGlowMaterial.uniforms.intensity.value = curve;
+    } else {
+        screenGlowMaterial.uniforms.intensity.value = 0;
+    }
+    screenGlowMaterial.uniforms.time.value = elapsedTime;
 
     if (frame) {
         const referenceSpace = renderer.xr.getReferenceSpace();
         const session = renderer.xr.getSession();
+
+        if (session && session.inputSources) {
+            for (const source of session.inputSources) {
+                if (source.handedness === 'right' && source.gamepad) {
+                    const aButton = source.gamepad.buttons[4];
+                    if (aButton && aButton.pressed && !isIntroVisible) {
+                        if (!aButtonPressedLastFrame) {
+                            toggleRecallMode();
+                            aButtonPressedLastFrame = true;
+                        }
+                    } else {
+                        aButtonPressedLastFrame = false;
+                    }
+                }
+            }
+        }
+
+        trackedAnchors.forEach((memoryNode, xrAnchor) => {
+            const anchorPose = frame.getPose(xrAnchor.anchorSpace, referenceSpace);
+            if (anchorPose) {
+                memoryNode.matrix.fromArray(anchorPose.transform.matrix);
+                memoryNode.visible = true;
+            } else {
+                memoryNode.visible = false; 
+            }
+        });
 
         if (hitTestSourceRequested === false) {
             session.requestReferenceSpace('viewer').then((refSpace) => {
@@ -308,21 +478,29 @@ renderer.setAnimationLoop((time, frame) => {
             hitTestSourceRequested = true;
         }
 
-        if (hitTestSource) {
+        if (hitTestSource && !isRecallMode && !isIntroVisible) {
             const hitTestResults = frame.getHitTestResults(hitTestSource);
             if (hitTestResults.length > 0) {
                 const hit = hitTestResults[0];
                 const pose = hit.getPose(referenceSpace);
                 reticle.visible = true;
                 reticle.matrix.fromArray(pose.transform.matrix);
+
+                if (requestAnchorCreation) {
+                    hit.createAnchor().then(anchor => {
+                        pendingAnchor = anchor;
+                    }).catch(err => console.error("Error creating anchor:", err));
+                    requestAnchorCreation = false;
+                }
             } else {
                 reticle.visible = false;
             }
+        } else {
+            reticle.visible = false;
         }
     }
 
-    // Continuous laser raycast while squeezing
-    if (isSqueezing && !deletingTarget && activeController) {
+    if (isSqueezing && !deletingTarget && activeController && !isRecallMode && !isIntroVisible) {
         activeController.updateMatrixWorld(true);
         const tempMatrix = new THREE.Matrix4();
         tempMatrix.identity().extractRotation(activeController.matrixWorld);
@@ -337,32 +515,41 @@ renderer.setAnimationLoop((time, frame) => {
                 deletingTarget = hitMesh.userData.parentAnchor;
                 deleteProgress = 0;
                 deleteUIMesh.visible = true;
-                updateDeleteUICanvas(0);
+                updateDeleteUICanvas(deleteUIMesh, 0);
             }
         }
     }
 
-    // Delete progress animation
-    if (deletingTarget) {
+    if (deletingTarget && !isRecallMode) {
         deleteProgress += delta / DELETE_TIME; 
 
-        deleteUIMesh.position.copy(deletingTarget.position);
-        deleteUIMesh.position.x += 0.25; 
-        deleteUIMesh.position.y += 0.25;
+        deleteUIMesh.position.setFromMatrixPosition(deletingTarget.matrix);
+        deleteUIMesh.position.y += 0.3; 
+
+        const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        const upVec = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+        
+        deleteUIMesh.position.addScaledVector(rightVec, 0.15);
+        deleteUIMesh.position.addScaledVector(upVec, 0.05);
         deleteUIMesh.lookAt(camera.position);
 
-        updateDeleteUICanvas(deleteProgress);
+        updateDeleteUICanvas(deleteUIMesh, deleteProgress);
 
         if (deleteProgress >= 1.0) {
             scene.remove(deletingTarget);
-            
             memoryAnchors = memoryAnchors.filter(obj => obj !== deletingTarget);
+
+            for (let [xrAnchor, node] of trackedAnchors.entries()) {
+                if (node === deletingTarget) {
+                    xrAnchor.delete();
+                    trackedAnchors.delete(xrAnchor);
+                    break;
+                }
+            }
 
             deletingTarget.traverse((child) => {
                 if (child.isMesh) {
-                    if (child.geometry !== planeGeometry) {
-                        child.geometry.dispose(); 
-                    }
+                    if (child.geometry !== planeGeometry) child.geometry.dispose(); 
                     if (child.material && child.material.map && child.geometry !== planeGeometry) {
                         child.material.map.dispose(); 
                         child.material.dispose();
@@ -374,12 +561,23 @@ renderer.setAnimationLoop((time, frame) => {
             deleteProgress = 0;
             deleteUIMesh.visible = false;
             isSqueezing = false; 
+            laserLine.visible = false;
+            
+            saveMemoryPalace(memoryAnchors);
         }
     }
 
-    // Face camera (billboarding)
     memoryAnchors.forEach(anchorGroup => {
-        anchorGroup.lookAt(camera.position);
+        const visualGroup = anchorGroup.children[0];
+        visualGroup.lookAt(camera.position);
+        
+        if (!anchorGroup.userData.isRevealed) {
+            visualGroup.children.forEach(child => {
+                if (child.userData.isGlow && child.visible) {
+                    child.userData.material.uniforms.time.value = elapsedTime;
+                }
+            });
+        }
     });
 
     renderer.render(scene, camera);
