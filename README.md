@@ -34,7 +34,7 @@ The Quest + cloudflared workflow is the same on both systems. Differences are mo
 
 **Windows tips**
 
-- Use **three separate terminal windows** (Option B below) if anything fails to start; it is easier to see which process errored.
+- Use **three separate terminal windows** (Option A below) if anything fails to start; it is easier to see which process errored.
 - If `python` is not found, try `py -3.10 -m venv .venv` and `py -3.10` after activating the venv.
 - Allow **Python** and **Node** through Windows Firewall when prompted (Flask on port 3000, Vite on 5173).
 - First-time `pip install` can take a long time on Windows; keep the machine awake and on power.
@@ -49,7 +49,7 @@ The Quest + cloudflared workflow is the same on both systems. Differences are mo
 ### 1. Clone and install frontend dependencies
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/Mars3397/ar-palace.git
 cd ar-palace
 npm install
 ```
@@ -81,25 +81,7 @@ You need **three processes** for local dev on a Quest: the API server (port **30
 
 Install [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) if you do not already have it.
 
-**Option A — one command (all three in one terminal):**
-
-macOS / Linux:
-
-```bash
-npm run dev:all
-```
-
-Windows:
-
-```powershell
-npm run dev:all:win
-```
-
-This runs Flask on `http://localhost:3000`, Vite on `http://localhost:5173`, and `cloudflared tunnel --url http://localhost:5173`. Create the `.venv` in step 2 before running this.
-
-In that terminal, cloudflared prints a URL like `https://xxx-xxx-xxx-xxx.trycloudflare.com`. Copy it and open it in the **Quest browser** — fastest via **Send link** in the desktop **Meta Quest Developer Hub**; you can also paste the URL on the headset.
-
-**Option B — three terminals (recommended on Windows if Option A fails):**
+**Option A — three terminals (recommended):**
 
 macOS / Linux:
 
@@ -132,6 +114,24 @@ npx cloudflared tunnel --url http://localhost:5173
 In **Terminal 3**, cloudflared prints a URL like `https://xxx-xxx-xxx-xxx.trycloudflare.com`. Copy it and open it in the **Quest browser** — fastest via **Send link** in the desktop **Meta Quest Developer Hub**; you can also paste the URL on the headset. Do not use `http://localhost:5173` on the Quest — WebXR requires HTTPS.
 
 Wait until the backend logs `All models loaded successfully. Server is ready.` before placing objects (first launch can take several minutes).
+
+**Option B — one command (all three in one terminal):**
+
+macOS / Linux:
+
+```bash
+npm run dev:all
+```
+
+Windows:
+
+```powershell
+npm run dev:all:win
+```
+
+This runs Flask on `http://localhost:3000`, Vite on `http://localhost:5173`, and `cloudflared tunnel --url http://localhost:5173`. Create the `.venv` in step 2 before running this.
+
+In that terminal, cloudflared prints a URL like `https://xxx-xxx-xxx-xxx.trycloudflare.com`. Copy it and open it in the **Quest browser** — fastest via **Send link** in the desktop **Meta Quest Developer Hub**; you can also paste the URL on the headset.
 
 ### 4. Enter AR
 
@@ -194,7 +194,7 @@ ar-palace/
 
 **Windows**
 
-- **`npm run dev:all` fails** — Use `npm run dev:all:win`, or Option B with `.venv\Scripts\activate` and `python server.py`.
+- **`npm run dev:all` / `dev:all:win` fails** — Use Option A (three terminals) with `.venv\Scripts\activate` and `python server.py`.
 - **`python` / `pip` not recognized** — Reinstall Python with “Add to PATH”, or use `py -3.10` instead of `python3`.
 - **PowerShell blocks scripts** — Activating the venv is usually fine; if needed, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once in an admin PowerShell.
 - **Port already in use** — Close other apps using port 3000 or 5173, or stop leftover `python` / `node` processes in Task Manager.
