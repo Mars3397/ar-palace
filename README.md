@@ -28,7 +28,7 @@ The Quest + cloudflared workflow is the same on both systems. Differences are mo
 | **Activate venv** | `source .venv/bin/activate` | `.venv\Scripts\activate` |
 | **Run backend** | `python server.py` (with venv active) or `.venv/bin/python server.py` | `python server.py` (with venv active) or `.venv\Scripts\python.exe server.py` |
 | **ffmpeg** | `brew install ffmpeg` | `winget install ffmpeg` or `choco install ffmpeg`, or add a build from [ffmpeg.org](https://ffmpeg.org/download.html) to your `PATH` |
-| **cloudflared** | `brew install cloudflared` or the [installer](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) | Same installer / `winget install --id Cloudflare.cloudflared` |
+| **HTTPS tunnel** | `npx cloudflared tunnel …` (no separate install; first run downloads the CLI via npm/npx) | Same — run `npx cloudflared tunnel --url http://localhost:5173` |
 | **GPU for PyTorch** | Apple Silicon → **MPS** (automatic if MPS is available) | NVIDIA GPU → install a **CUDA** PyTorch build from [pytorch.org](https://pytorch.org) if `pip install -r requirements.txt` does not detect your GPU |
 | **One-command dev** | `npm run dev:all` | `npm run dev:all:win` (uses `.venv\Scripts\python.exe`) |
 
@@ -54,6 +54,8 @@ cd ar-palace
 npm install
 ```
 
+That installs the frontend tooling (`vite`, `concurrently`, etc.). You do **not** need to install Cloudflare Tunnel separately — the dev scripts call `npx cloudflared`, which fetches the tunnel binary on first use (keep internet on the first time you start Terminal 3 or `dev:all`).
+
 ### 2. Python virtual environment and backend dependencies
 
 **macOS / Linux:**
@@ -77,9 +79,7 @@ On **Apple Silicon**, PyTorch should pick up **MPS** automatically. On **Windows
 
 ### 3. Run the app (development)
 
-You need **three processes** for local dev on a Quest: the API server (port **3000**), the Vite dev server (port **5173**, which proxies `/api` to the backend), and a **cloudflared** tunnel so the headset gets HTTPS.
-
-Install [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) if you do not already have it.
+You need **three processes** for local dev on a Quest: the API server (port **3000**), the Vite dev server (port **5173**, which proxies `/api` to the backend), and an HTTPS tunnel via **`npx cloudflared`** so the headset can load the app over `https://….trycloudflare.com`.
 
 **Option A — three terminals (recommended):**
 
