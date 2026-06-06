@@ -1,4 +1,4 @@
-# Python 3.10+ recommended. Install ffmpeg for Whisper (e.g. brew install ffmpeg).
+# Python 3.9+ recommended. Install ffmpeg for Whisper (e.g. brew install ffmpeg).
 # PyTorch wheels: https://pytorch.org — use MPS on Apple Silicon (server.py uses pipe.to("mps")).
 
 flask==3.1.2

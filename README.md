@@ -9,7 +9,7 @@ The frontend uses **Three.js** (Vite). The backend uses **Flask** with **Whisper
 | Component | Notes |
 |-----------|--------|
 | **Node.js** | 18+ recommended (for Vite) |
-| **Python** | 3.10+ |
+| **Python** | 3.9+ (macOS `python3` is often **3.9.6** from Apple/Xcode CLI tools) |
 | **ffmpeg** | Required by Whisper — see [Platform notes](#platform-notes-macos--windows) |
 | **GPU (optional)** | macOS Apple Silicon: MPS; Windows/Linux + NVIDIA: CUDA; CPU works but is slow |
 | **AR device** | WebXR AR with `hit-test` and `anchors` (e.g. Meta Quest browser) |
@@ -24,7 +24,7 @@ The Quest + cloudflared workflow is the same on both systems. Differences are mo
 | Task | macOS | Windows |
 |------|--------|---------|
 | **Terminal** | Terminal.app, iTerm, or VS Code integrated terminal | **PowerShell** or **Command Prompt** (VS Code terminal is fine) |
-| **Python command** | Often `python3` | Often `py -3.10` or `python` (install from [python.org](https://www.python.org/downloads/) and check **“Add python.exe to PATH”**) |
+| **Python command** | `python3` (often 3.9.x, e.g. `3.9.6`) | Often `py -3.9` / `py -3.10` or `python` (install from [python.org](https://www.python.org/downloads/) and check **“Add python.exe to PATH”**) |
 | **Activate venv** | `source .venv/bin/activate` | `.venv\Scripts\activate` |
 | **Run backend** | `python server.py` (with venv active) or `.venv/bin/python server.py` | `python server.py` (with venv active) or `.venv\Scripts\python.exe server.py` |
 | **ffmpeg** | `brew install ffmpeg` | `winget install ffmpeg` or `choco install ffmpeg`, or add a build from [ffmpeg.org](https://ffmpeg.org/download.html) to your `PATH` |
@@ -35,12 +35,13 @@ The Quest + cloudflared workflow is the same on both systems. Differences are mo
 **Windows tips**
 
 - Use **three separate terminal windows** (Option A below) if anything fails to start; it is easier to see which process errored.
-- If `python` is not found, try `py -3.10 -m venv .venv` and `py -3.10` after activating the venv.
+- If `python` is not found, try `py -3.9 -m venv .venv` (or `py -3.10`) and the same launcher after activating the venv.
 - Allow **Python** and **Node** through Windows Firewall when prompted (Flask on port 3000, Vite on 5173).
 - First-time `pip install` can take a long time on Windows; keep the machine awake and on power.
 
 **macOS tips**
 
+- Check your interpreter with `python3 --version` — Apple’s CLI tools often ship **3.9.6**; that version works for this project.
 - `npm run dev:all` expects `.venv/bin/python` to exist (create the venv in step 2 first).
 - On Apple Silicon, PyTorch should use **MPS** without extra steps in most cases.
 
@@ -61,6 +62,7 @@ That installs the frontend tooling (`vite`, `concurrently`, etc.). You do **not*
 **macOS / Linux:**
 
 ```bash
+python3 --version   # often 3.9.6 on macOS
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -69,7 +71,7 @@ pip install -r requirements.txt
 **Windows (PowerShell):**
 
 ```powershell
-py -3.10 -m venv .venv
+py -3.9 -m venv .venv
 # If `py` is not available, try: python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
@@ -195,7 +197,7 @@ ar-palace/
 **Windows**
 
 - **`npm run dev:all` / `dev:all:win` fails** — Use Option A (three terminals) with `.venv\Scripts\activate` and `python server.py`.
-- **`python` / `pip` not recognized** — Reinstall Python with “Add to PATH”, or use `py -3.10` instead of `python3`.
+- **`python` / `pip` not recognized** — Reinstall Python with “Add to PATH”, or use `py -3.9` / `py -3.10` instead of `python3`.
 - **PowerShell blocks scripts** — Activating the venv is usually fine; if needed, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once in an admin PowerShell.
 - **Port already in use** — Close other apps using port 3000 or 5173, or stop leftover `python` / `node` processes in Task Manager.
 - **Firewall / antivirus** — Allow local connections for Python and Node on ports 3000 and 5173.
